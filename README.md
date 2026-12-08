@@ -1,12 +1,6 @@
-# MCXN236 CAN-FD (bare metal)
+# FRDM-MCXN236 bare-metal CAN-FD (FlexCAN1)
 
-Register-level CAN-FD example for the MCXN236. No SDK drivers.
+Register-level C for the FRDM-MCXN236 board, with no NXP SDK drivers and no CMSIS:
+own register map, startup code and linker script.
 
-- CAN1 on P4_15 / P4_16
-- TJA1057 transceiver on J13
-- 500 kbps nominal / 2 Mbps data, 64-byte frames
-
-## Build
-
-    make ROLE=TX
-    make ROLE=RX
+Build: `make` (needs `arm-none-eabi-gcc`).
