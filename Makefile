@@ -12,7 +12,7 @@ OBJ_DIR   := $(BUILD_DIR)/obj
 TARGET    := $(BUILD_DIR)/app
 LDSCRIPT  := linker/mcxn236_flash.ld
 
-C_SRCS   := src/startup.c src/main.c
+C_SRCS   := src/startup.c src/main.c src/board.c src/can1_fd.c
 OBJS     := $(addprefix $(OBJ_DIR)/,$(notdir $(C_SRCS:.c=.o)))
 
 ARCH     := -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -mthumb

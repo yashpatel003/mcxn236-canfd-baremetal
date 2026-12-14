@@ -1,37 +1,31 @@
+
 /*
- * "hello world" for the MCU: blink the red LED.
+ * FlexCAN1 CAN-FD initialization and status monitoring.
  *
- * Proves: startup.c runs (vector table, stack, .data/.bss), the linker script
- * places code correctly, and PORT4/GPIO4 register access works.
- * Delay is a crude busy loop (no timer yet, that comes in step 2).
+ * Green LED: can1_fd_init() completed successfully.
+ * Red LED:   initialization failed; check g_can_status in the debugger.
+ *
  */
-#include <stdint.h>
 #include "mcxn236_regs.h"
+#include "board.h"
+#include "can1_fd.h"
 
-#define LED_RED_PIN  18U            /* P4_18, active-low */
-
-static void delay(volatile uint32_t n)
-{
-    while (n-- != 0U) {
-    }
-}
+volatile can1_fd_status_t g_can_status;
+volatile uint32_t g_esr1;
+volatile uint32_t g_ecr;
 
 int main(void)
 {
-    /* 1. Clock on for PORT4 (pin mux) and GPIO4 (data), release them from reset. */
-    SYSCON->AHBCLKCTRLSET[0] = SYSCON_AHBCLKCTRL0_PORT4_MASK | SYSCON_AHBCLKCTRL0_GPIO4_MASK;
-    SYSCON->PRESETCTRLCLR[0] = SYSCON_PRESETCTRL0_PORT4_RST_MASK | SYSCON_PRESETCTRL0_GPIO4_RST_MASK;
+    board_led_init();
+    board_systick_init();
 
-    /* 2. P4_18 as GPIO (MUX = 0). */
-    PORT4->PCR[LED_RED_PIN] = PORT_PCR_MUX(0U);
+    g_can_status = can1_fd_init(0x123U);
+    board_led_t led = (g_can_status == CAN1_FD_OK) ? LED_GREEN : LED_RED;
 
-    /* 3. Output, start high (LED off). */
-    GPIO4->PSOR  = 1UL << LED_RED_PIN;
-    GPIO4->PDDR |= 1UL << LED_RED_PIN;
-
-    /* 4. Blink forever. */
     for (;;) {
-        GPIO4->PTOR = 1UL << LED_RED_PIN;
-        delay(2000000U);
+        g_esr1 = can1_fd_esr1();
+        g_ecr  = can1_fd_ecr();
+        board_led_toggle(led);
+        board_delay_ms(500U);
     }
 }
