@@ -8,9 +8,8 @@
 #include "mcxn236_regs.h"
 #include "can1_fd.h"
 
-/* ------------------------------------------------------------------------- */
-/* Clocking                                                                  */
-/* ------------------------------------------------------------------------- */
+
+/* Clocking  */
 
 #define CAN_PE_CLK_HZ            48000000UL   /* FlexCAN1 protocol engine clock */
 #define FRO_HF_48MHZ             48000000UL
@@ -103,6 +102,23 @@ static bool wait_clear(volatile uint32_t *reg, uint32_t mask)
         }
     }
     return false;
+}
+
+static const uint8_t s_dlc_to_len[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64 };
+
+uint8_t can1_fd_dlc_to_len(uint32_t dlc)
+{
+    return s_dlc_to_len[dlc & 0xFU];
+}
+
+int32_t can1_fd_len_to_dlc(uint32_t len)
+{
+    for (uint32_t dlc = 0U; dlc < 16U; dlc++) {
+        if (s_dlc_to_len[dlc] == len) {
+            return (int32_t)dlc;
+        }
+    }
+    return -1;
 }
 
 /* Clock and pin setup */
@@ -283,6 +299,99 @@ can1_fd_status_t can1_fd_init(uint32_t rx_id)
     return CAN1_FD_OK;
 }
 
+/* Transmit - MB0 */
+can1_fd_status_t can1_fd_send(const can1_fd_frame_t *frame)
+{
+    const uint32_t flag = 1UL << CAN1_FD_TX_MB;
+
+    int32_t dlc = can1_fd_len_to_dlc(frame->len);
+    if (dlc < 0 || frame->id > CAN_STD_ID_MAX) {
+        return CAN1_FD_BAD_LEN;
+    }
+    
+    uint32_t code = (TX_MB->CS & CAN_CS_CODE_MASK) >> CAN_CS_CODE_SHIFT;
+    if (code == MB_CODE_TX_DATA) {
+        return CAN1_FD_BUSY;                         /* previous frame still pending */
+    }
+    CAN1->IFLAG1 = flag;                             /* clear stale completion flag */
+
+    uint32_t words = ((uint32_t)can1_fd_dlc_to_len((uint32_t)dlc) + 3U) / 4U;
+    for (uint32_t w = 0U; w < words; w++) {
+        uint32_t v = 0U;
+        for (uint32_t b = 0U; b < 4U; b++) {
+            uint32_t idx = (w * 4U) + b;
+            uint8_t byte = (idx < frame->len) ? frame->data[idx] : 0U;
+            v |= (uint32_t)byte << (24U - (8U * b));
+        }
+        TX_MB->WORD[w] = v;
+    }
+
+    TX_MB->ID = CAN_ID_STD(frame->id);
+
+    uint32_t cs = CAN_CS_CODE(MB_CODE_TX_DATA) | CAN_CS_DLC((uint32_t)dlc);
+    if (frame->edl) {
+        cs |= CAN_CS_EDL_MASK;
+        if (frame->brs) {
+            cs |= CAN_CS_BRS_MASK;
+        }
+    }
+    TX_MB->CS = cs;                                  /* activates the MB */
+    return CAN1_FD_OK;
+}
+
+can1_fd_status_t can1_fd_abort_tx(void)
+{
+    const uint32_t flag = 1UL << CAN1_FD_TX_MB;
+
+    uint32_t code = (TX_MB->CS & CAN_CS_CODE_MASK) >> CAN_CS_CODE_SHIFT;
+    if (code != MB_CODE_TX_DATA) {
+        return CAN1_FD_OK;                           /* nothing pending */
+    }
+    TX_MB->CS = (TX_MB->CS & ~CAN_CS_CODE_MASK) | CAN_CS_CODE(MB_CODE_TX_ABORT);
+    if (!wait_set(&CAN1->IFLAG1, flag)) {
+        return CAN1_FD_TIMEOUT;
+    }
+    CAN1->IFLAG1 = flag;
+    TX_MB->CS = CAN_CS_CODE(MB_CODE_TX_INACTIVE);
+    return CAN1_FD_OK;
+}
+
+/* Receive (MB1)  */
+can1_fd_status_t can1_fd_receive(can1_fd_frame_t *frame)
+{
+    const uint32_t flag = 1UL << CAN1_FD_RX_MB;
+
+    if ((CAN1->IFLAG1 & flag) == 0U) {
+        return CAN1_FD_EMPTY;
+    }
+
+    uint32_t cs   = RX_MB->CS;                        /* reading CS locks the MB */
+    uint32_t code = (cs & CAN_CS_CODE_MASK) >> CAN_CS_CODE_SHIFT;
+    uint32_t id   = RX_MB->ID;
+
+    frame->id        = (id & CAN_ID_STD_MASK) >> CAN_ID_STD_SHIFT;
+    frame->len       = can1_fd_dlc_to_len((cs & CAN_CS_DLC_MASK) >> CAN_CS_DLC_SHIFT);
+    frame->edl       = (cs & CAN_CS_EDL_MASK) != 0U;
+    frame->brs       = (cs & CAN_CS_BRS_MASK) != 0U;
+    frame->esi       = (cs & CAN_CS_ESI_MASK) != 0U;
+    frame->timestamp = (uint16_t)((cs & CAN_CS_TIME_STAMP_MASK) >> CAN_CS_TIME_STAMP_SHIFT);
+
+    uint32_t words = ((uint32_t)frame->len + 3U) / 4U;
+    for (uint32_t w = 0U; w < words; w++) {
+        uint32_t v = RX_MB->WORD[w];
+        for (uint32_t b = 0U; b < 4U; b++) {
+            uint32_t idx = (w * 4U) + b;
+            if (idx < frame->len) {
+                frame->data[idx] = (uint8_t)(v >> (24U - (8U * b)));
+            }
+        }
+    }
+
+    (void)CAN1->TIMER;                                /* global unlock of the MB */
+    CAN1->IFLAG1 = flag;                              /* w1c; MB returns to EMPTY */
+
+    return (code == MB_CODE_RX_OVERRUN) ? CAN1_FD_OVERRUN : CAN1_FD_OK;
+}
 uint32_t can1_fd_esr1(void)
 {
     return CAN1->ESR1;
